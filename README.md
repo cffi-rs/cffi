@@ -31,6 +31,13 @@ callback, `void (*)(const uint8_t *msg, size_t msg_len, void *context)`, and las
 nothing, so the context is how the callback reaches somewhere of the caller's to put the message.
 A return callback, where a function has one, comes before the context and is handed the same one.
 
+### Safety
+
+A function `#[cffi::marshal]` makes is an `unsafe extern "C" fn` when it hands an argument to a
+marshaler's `from_foreign`, since that function's safety requirements become its caller's. Its docs
+end with a `# Safety` section that says so, unless the docs of the function it wraps have one of
+their own. Calling it from C is unchanged.
+
 ### Panics
 
 A function `#[cffi::marshal]` makes catches a panic in its work rather than let it unwind into

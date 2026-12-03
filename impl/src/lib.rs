@@ -149,11 +149,11 @@ mod tests {
 
         let add = function(&file, "add");
         assert_eq!(
-            docs(&add.attrs)[..3],
+            docs(&add.attrs),
             [" Adds `a` and `b`.", "", " Wraps on overflow."]
         );
         assert_eq!(
-            others(&add.attrs)[..4],
+            others(&add.attrs),
             [
                 "# [cfg (feature = \"maths\")]",
                 "# [deprecated = \"use add2\"]",
@@ -202,10 +202,79 @@ mod tests {
         );
 
         let exported = function(&file, "test_counter_new");
-        assert_eq!(docs(&exported.attrs)[..1], [" Makes a counter."]);
+        assert_eq!(docs(&exported.attrs), [" Makes a counter."]);
         assert_eq!(
-            others(&exported.attrs)[..2],
+            others(&exported.attrs),
             ["# [cfg (feature = \"counting\")]", "# [unsafe (no_mangle)]"]
+        );
+    }
+
+    #[test]
+    fn a_function_that_reads_through_a_marshaler_is_unsafe_and_says_what_its_caller_must_do() {
+        let file = expand(
+            quote!(),
+            quote! {
+                /// Greets `name`.
+                pub extern "C" fn greet(
+                    #[marshal(cffi::StrMarshaler)] name: &str,
+                    #[marshal(cffi::StrMarshaler)] r#type: &str,
+                    times: u32,
+                ) {}
+            },
+        );
+
+        let greet = function(&file, "greet");
+        assert!(matches!(greet.sig.safety, syn::Safety::Unsafe(_)));
+        assert_eq!(others(&greet.attrs), ["# [unsafe (no_mangle)]"]);
+
+        let docs = docs(&greet.attrs);
+        assert_eq!(docs[..4], [" Greets `name`.", "", " # Safety", ""]);
+        assert!(docs[4].starts_with(
+            " `name` and `type` must each meet the safety requirements of \
+             `FromForeign::from_foreign` on the marshaler its type names."
+        ));
+        assert_eq!(docs.len(), 5);
+    }
+
+    #[test]
+    fn a_function_that_reads_through_no_marshaler_is_safe() {
+        let file = expand(
+            quote!(return_marshaler = cffi::ArcMarshaler::<Counter>),
+            quote! {
+                pub extern "C" fn counter(n: u32) -> Arc<Counter> {
+                    Arc::new(Counter { n })
+                }
+            },
+        );
+
+        let counter = function(&file, "counter");
+        assert!(matches!(counter.sig.safety, syn::Safety::Default));
+        assert!(docs(&counter.attrs).is_empty());
+    }
+
+    #[test]
+    fn a_functions_own_safety_section_is_left_as_it_is() {
+        let file = expand(
+            quote!(),
+            quote! {
+                /// Takes `name`.
+                ///
+                /// # Safety
+                /// `name` must be valid UTF-8 that lives for the call.
+                pub extern "C" fn take(#[marshal(cffi::StrMarshaler)] name: &str) {}
+            },
+        );
+
+        let take = function(&file, "take");
+        assert!(matches!(take.sig.safety, syn::Safety::Unsafe(_)));
+        assert_eq!(
+            docs(&take.attrs),
+            [
+                " Takes `name`.",
+                "",
+                " # Safety",
+                " `name` must be valid UTF-8 that lives for the call.",
+            ]
         );
     }
 }

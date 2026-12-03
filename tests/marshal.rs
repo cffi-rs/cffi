@@ -91,12 +91,14 @@ pub extern "C" fn test_greet_by_callback(
 #[test]
 fn a_panic_is_reported_and_returns_the_zero_value() {
     let mut calls = Calls::default();
-    let result = test_greet(
-        str_slice("Ánde"),
-        1,
-        Some(record_exception),
-        calls.context(),
-    );
+    let result = unsafe {
+        test_greet(
+            str_slice("Ánde"),
+            1,
+            Some(record_exception),
+            calls.context(),
+        )
+    };
 
     assert!(result.data.is_null());
     assert_eq!(result.len, 0);
@@ -106,12 +108,14 @@ fn a_panic_is_reported_and_returns_the_zero_value() {
 #[test]
 fn a_call_that_does_not_panic_is_unchanged() {
     let mut calls = Calls::default();
-    let result = test_greet(
-        str_slice("Ánde"),
-        0,
-        Some(record_exception),
-        calls.context(),
-    );
+    let result = unsafe {
+        test_greet(
+            str_slice("Ánde"),
+            0,
+            Some(record_exception),
+            calls.context(),
+        )
+    };
 
     assert_eq!(take_string(result).as_deref(), Some("hello Ánde"));
     assert!(calls.exceptions.is_empty());
@@ -122,8 +126,8 @@ fn each_call_hands_back_its_own_context() {
     let mut first = Calls::default();
     let mut second = Calls::default();
 
-    test_panic_unit(str_slice("Ánde"), Some(record_exception), first.context());
-    test_panic_unit(str_slice("Biret"), Some(record_exception), second.context());
+    unsafe { test_panic_unit(str_slice("Ánde"), Some(record_exception), first.context()) };
+    unsafe { test_panic_unit(str_slice("Biret"), Some(record_exception), second.context()) };
 
     assert_eq!(first.exceptions, [r#"Panic("no greeting for Ánde")"#]);
     assert_eq!(second.exceptions, [r#"Panic("no greeting for Biret")"#]);
@@ -131,7 +135,7 @@ fn each_call_hands_back_its_own_context() {
 
 #[test]
 fn a_panic_without_a_callback_given_returns_the_zero_value() {
-    let result = test_greet(str_slice("Ánde"), 1, None, std::ptr::null_mut());
+    let result = unsafe { test_greet(str_slice("Ánde"), 1, None, std::ptr::null_mut()) };
 
     assert!(result.data.is_null());
 }
@@ -139,7 +143,7 @@ fn a_panic_without_a_callback_given_returns_the_zero_value() {
 #[test]
 fn a_panic_in_a_function_returning_nothing_is_reported() {
     let mut calls = Calls::default();
-    test_panic_unit(str_slice("Ánde"), Some(record_exception), calls.context());
+    unsafe { test_panic_unit(str_slice("Ánde"), Some(record_exception), calls.context()) };
 
     assert_eq!(calls.exceptions, [r#"Panic("no greeting for Ánde")"#]);
 }
@@ -147,7 +151,8 @@ fn a_panic_in_a_function_returning_nothing_is_reported() {
 #[test]
 fn a_panic_with_a_value_that_is_not_a_string_is_reported() {
     let mut calls = Calls::default();
-    let result = test_panic_any(str_slice("Ánde"), Some(record_exception), calls.context());
+    let result =
+        unsafe { test_panic_any(str_slice("Ánde"), Some(record_exception), calls.context()) };
 
     assert_eq!(result, 0);
     assert_eq!(calls.exceptions, [r#"Panic("Box<dyn Any>")"#]);
@@ -162,24 +167,28 @@ fn a_panic_in_a_function_without_an_exception_callback_returns_the_zero_value() 
 #[test]
 fn a_panic_in_a_function_with_a_return_callback_is_reported() {
     let mut calls = Calls::default();
-    test_greet_by_callback(
-        str_slice("Ánde"),
-        0,
-        Some(record_exception),
-        Some(record_return),
-        calls.context(),
-    );
+    unsafe {
+        test_greet_by_callback(
+            str_slice("Ánde"),
+            0,
+            Some(record_exception),
+            Some(record_return),
+            calls.context(),
+        )
+    };
     assert_eq!(calls.returned, ["hello Ánde"]);
     assert!(calls.exceptions.is_empty());
 
     let mut calls = Calls::default();
-    test_greet_by_callback(
-        str_slice("Ánde"),
-        1,
-        Some(record_exception),
-        Some(record_return),
-        calls.context(),
-    );
+    unsafe {
+        test_greet_by_callback(
+            str_slice("Ánde"),
+            1,
+            Some(record_exception),
+            Some(record_return),
+            calls.context(),
+        )
+    };
     assert!(calls.returned.is_empty());
     assert_eq!(calls.exceptions, [r#"Panic("no greeting for Ánde")"#]);
 }
@@ -240,11 +249,11 @@ fn an_arc_handle_is_released_by_its_free_function() {
     assert!(!thing.is_null());
 
     assert_eq!(
-        test_thing_id(thing, Some(record_exception), calls.context()),
+        unsafe { test_thing_id(thing, Some(record_exception), calls.context()) },
         1
     );
     assert_eq!(
-        test_thing_id(thing, Some(record_exception), calls.context()),
+        unsafe { test_thing_id(thing, Some(record_exception), calls.context()) },
         1
     );
     assert!(!dropped(1));
@@ -266,11 +275,11 @@ fn a_null_arc_handle_argument_is_reported() {
     let null = std::ptr::null();
 
     assert_eq!(
-        test_thing_id(null, Some(record_exception), calls.context()),
+        unsafe { test_thing_id(null, Some(record_exception), calls.context()) },
         0
     );
     assert_eq!(
-        test_thing_take(null, Some(record_exception), calls.context()),
+        unsafe { test_thing_take(null, Some(record_exception), calls.context()) },
         0
     );
 
@@ -286,7 +295,7 @@ fn a_panic_leaves_the_callers_handle_as_it_was() {
 
     let mut calls = Calls::default();
     assert_eq!(
-        test_thing_panic(thing, Some(record_exception), calls.context()),
+        unsafe { test_thing_panic(thing, Some(record_exception), calls.context()) },
         0
     );
     assert_eq!(calls.exceptions, [r#"Panic("thing 2")"#]);

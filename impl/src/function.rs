@@ -1,6 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::fmt::{self, Debug};
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 
 use crate::attr::{Mapping, marshal::MarshalAttr};
@@ -114,7 +115,8 @@ pub struct Function {
     from_foreigns: TokenStream,
     inner_fn: InnerFn,
     fn_marshal_attr: Option<MarshalAttr>,
-    has_exceptions: bool,
+    /// The names of the arguments handed to a marshaler's `from_foreign`, in order.
+    marshaled_args: Vec<String>,
     has_callback: bool,
     has_exception_param: bool,
     zero_value: Option<TokenStream>,
@@ -180,6 +182,38 @@ fn is_trait_object(ty: &syn::Type) -> bool {
     matches!(ty, syn::Type::TraitObject(_))
 }
 
+/// An argument's name as the C signature gives it.
+fn arg_name(pat: &syn::Pat) -> String {
+    match pat {
+        syn::Pat::Ident(pat) => pat.ident.unraw().to_string(),
+        pat => quote! { #pat }.to_string(),
+    }
+}
+
+/// `names` as English lists them, each in backticks: `a`, `b` and `c`.
+fn english_list(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// Whether doc comments already have a `# Safety` section.
+fn has_safety_section(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| match &attr.meta {
+        syn::Meta::NameValue(nv) if nv.path.is_ident("doc") => match &nv.value {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(doc),
+                ..
+            }) => doc.value().lines().any(|line| line.trim() == "# Safety"),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
 impl Function {
     pub fn new(
         name: syn::Ident,
@@ -203,7 +237,7 @@ impl Function {
             has_callback,
         );
 
-        let mut has_exceptions = false;
+        let mut marshaled_args = vec![];
 
         for (i, param) in params.iter().enumerate() {
             tracing::debug!("{i} {:?}", param);
@@ -238,7 +272,7 @@ impl Function {
 
                 let foreign = gen_foreign(marshaler, &name, out_type, zero_value.clone());
                 from_foreigns.extend(foreign);
-                has_exceptions = true;
+                marshaled_args.push(arg_name(&name));
             } else if !crate::is_passthrough_type(out_type) {
                 in_type.ty = Box::new(syn::Type::Verbatim(quote! {
                     <::cffi::BoxMarshaler::<#out_type> as ::cffi::InputType>::Foreign
@@ -250,7 +284,7 @@ impl Function {
                 };
                 let foreign = gen_foreign(&box_marshaler, &name, out_type, zero_value.clone());
                 from_foreigns.extend(foreign);
-                has_exceptions = true;
+                marshaled_args.push(arg_name(&name));
             }
 
             foreign_params.push(in_type);
@@ -262,7 +296,7 @@ impl Function {
             .map(|ty| crate::is_passthrough_type(&ty))
             .unwrap_or(true);
 
-        let has_exception_param = has_exceptions || !passthrough_return;
+        let has_exception_param = !marshaled_args.is_empty() || !passthrough_return;
 
         if has_exception_param {
             foreign_params.push(syn::PatType {
@@ -284,7 +318,7 @@ impl Function {
             from_foreigns,
             inner_fn,
             fn_marshal_attr,
-            has_exceptions,
+            marshaled_args,
             has_callback,
             has_exception_param,
             zero_value,
@@ -295,6 +329,44 @@ impl Function {
     pub fn with_attrs(mut self, attrs: Vec<syn::Attribute>) -> Function {
         self.attrs = attrs;
         self
+    }
+
+    /// Whether the function C calls is unsafe, as it is when it hands an argument to a
+    /// marshaler's `from_foreign`, whose safety requirements become its caller's.
+    fn is_unsafe(&self) -> bool {
+        !self.marshaled_args.is_empty()
+    }
+
+    /// The lines of the `# Safety` section of an unsafe function's docs, or none when its own
+    /// docs have one.
+    fn safety_doc(&self) -> Vec<String> {
+        if !self.is_unsafe() || has_safety_section(&self.attrs) {
+            return vec![];
+        }
+
+        let mut lines = vec![];
+        if self.attrs.iter().any(|attr| attr.path().is_ident("doc")) {
+            lines.push(String::new());
+        }
+
+        let must = match self.marshaled_args.len() {
+            1 => "must",
+            _ => "must each",
+        };
+        lines.extend([
+            " # Safety".to_owned(),
+            String::new(),
+            format!(
+                " {} {must} meet the safety requirements of `FromForeign::from_foreign` on the \
+                 marshaler its type names. For cffi's own marshalers, a pointer must be null, \
+                 which is reported through `__exception`, or valid for what the marshaler reads \
+                 through it until this function returns. A pointer that an owning marshaler, \
+                 such as `ArcMarshaler` or `BoxMarshaler`, takes must also have come from that \
+                 marshaler's `to_foreign`, and is this function's to free once passed.",
+                english_list(&self.marshaled_args),
+            ),
+        ]);
+        lines
     }
 
     /// The foreign type the function returns, or hands to its return callback, or `None` when it
@@ -340,13 +412,13 @@ impl Function {
             ..
         } = self;
 
-        // The function is safe to call from C but reads through the pointers it is given, after
-        // its marshalers have checked them for NULL, which clippy cannot see.
+        let safety = self.is_unsafe().then(|| quote! { unsafe });
+        let safety_doc = self.safety_doc();
         let mut sig = quote! {
             #(#attrs)*
+            #(#[doc = #safety_doc])*
             #[unsafe(no_mangle)]
-            #[allow(clippy::not_unsafe_ptr_arg_deref)]
-            pub extern "C" fn #name
+            pub #safety extern "C" fn #name
         };
 
         let return_type = self.foreign_return_type()?;
