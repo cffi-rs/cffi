@@ -7,8 +7,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 ///
 /// A function `#[cffi::marshal]` makes runs its work inside `catch_unwind`, so a panic never
 /// unwinds into foreign code, which would abort the process. The panic is reported through the
-/// exception callback as this error, formatted with `{:?}` like any other, and the function
-/// returns the zero value of its return type.
+/// exception callback as this error, with its `Display` text like any other, `panicked: ` and the
+/// panic's message, and the function returns the zero value of its return type.
 ///
 /// Catching a panic needs the crate built with `panic = "unwind"`, the default. With
 /// `panic = "abort"` there is nothing to catch and the process aborts as usual.

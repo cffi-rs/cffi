@@ -31,6 +31,11 @@ callback, `void (*)(const uint8_t *msg, size_t msg_len, void *context)`, and las
 nothing, so the context is how the callback reaches somewhere of the caller's to put the message.
 A return callback, where a function has one, comes before the context and is handed the same one.
 
+The message is the `Display` text of the failure: for an argument a marshaler could not read, a
+`cffi::ArgumentError` that names it, such as ``argument `path` is not valid UTF-8: …`` or
+``argument `bundle` is null``; for a panic, a `cffi::Panic`; and otherwise the error the function
+returned.
+
 ### Safety
 
 A function `#[cffi::marshal]` makes is an `unsafe extern "C" fn` when it hands an argument to a

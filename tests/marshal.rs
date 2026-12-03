@@ -88,6 +88,93 @@ pub extern "C" fn test_greet_by_callback(
     format!("hello {name}")
 }
 
+/// Reads a number that must be even.
+pub struct EvenMarshaler;
+
+impl cffi::InputType for EvenMarshaler {
+    type Foreign = u32;
+    type ForeignTraitObject = ();
+}
+
+impl FromForeign<u32, u32> for EvenMarshaler {
+    type Error = Box<dyn std::error::Error>;
+
+    unsafe fn from_foreign(n: u32) -> Result<u32, Self::Error> {
+        if n % 2 == 1 {
+            return Err(format!("{n} is odd").into());
+        }
+
+        Ok(n)
+    }
+}
+
+#[cffi::marshal]
+pub extern "C" fn test_halve_even(#[marshal(EvenMarshaler)] n: u32) -> u32 {
+    n / 2
+}
+
+#[cffi::marshal(return_marshaler = cffi::StringMarshaler)]
+pub extern "C" fn test_greet_known(
+    #[marshal(cffi::StrMarshaler)] name: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    match name {
+        "Ánde" => Ok(format!("hello {name}")),
+        _ => Err(format!("no greeting for {name}").into()),
+    }
+}
+
+#[test]
+fn an_argument_that_is_not_utf8_is_reported_by_name() {
+    let mut calls = Calls::default();
+    let bytes = [b'A', 0xff];
+    let name = Slice {
+        data: bytes.as_ptr().cast_mut(),
+        len: bytes.len(),
+    };
+    let result = unsafe { test_greet(name, 0, Some(record_exception), calls.context()) };
+
+    assert!(result.data.is_null());
+    assert_eq!(
+        calls.exceptions,
+        ["argument `name` is not valid UTF-8: invalid utf-8 sequence of 1 bytes from index 1"]
+    );
+}
+
+#[test]
+fn a_null_argument_is_reported_by_name() {
+    let mut calls = Calls::default();
+    let result =
+        unsafe { test_greet(Slice::default(), 0, Some(record_exception), calls.context()) };
+
+    assert!(result.data.is_null());
+    assert_eq!(calls.exceptions, ["argument `name` is null"]);
+}
+
+#[test]
+fn a_marshalers_own_error_is_reported_with_the_arguments_name() {
+    let mut calls = Calls::default();
+    assert_eq!(
+        unsafe { test_halve_even(4, Some(record_exception), calls.context()) },
+        2
+    );
+    assert_eq!(
+        unsafe { test_halve_even(3, Some(record_exception), calls.context()) },
+        0
+    );
+
+    assert_eq!(calls.exceptions, ["argument `n` is not valid: 3 is odd"]);
+}
+
+#[test]
+fn an_error_the_function_returns_is_reported_with_its_display_text() {
+    let mut calls = Calls::default();
+    let result =
+        unsafe { test_greet_known(str_slice("Biret"), Some(record_exception), calls.context()) };
+
+    assert!(result.data.is_null());
+    assert_eq!(calls.exceptions, ["no greeting for Biret"]);
+}
+
 #[test]
 fn a_panic_is_reported_and_returns_the_zero_value() {
     let mut calls = Calls::default();
@@ -102,7 +189,7 @@ fn a_panic_is_reported_and_returns_the_zero_value() {
 
     assert!(result.data.is_null());
     assert_eq!(result.len, 0);
-    assert_eq!(calls.exceptions, [r#"Panic("no greeting for Ánde")"#]);
+    assert_eq!(calls.exceptions, ["panicked: no greeting for Ánde"]);
 }
 
 #[test]
@@ -129,8 +216,8 @@ fn each_call_hands_back_its_own_context() {
     unsafe { test_panic_unit(str_slice("Ánde"), Some(record_exception), first.context()) };
     unsafe { test_panic_unit(str_slice("Biret"), Some(record_exception), second.context()) };
 
-    assert_eq!(first.exceptions, [r#"Panic("no greeting for Ánde")"#]);
-    assert_eq!(second.exceptions, [r#"Panic("no greeting for Biret")"#]);
+    assert_eq!(first.exceptions, ["panicked: no greeting for Ánde"]);
+    assert_eq!(second.exceptions, ["panicked: no greeting for Biret"]);
 }
 
 #[test]
@@ -145,7 +232,7 @@ fn a_panic_in_a_function_returning_nothing_is_reported() {
     let mut calls = Calls::default();
     unsafe { test_panic_unit(str_slice("Ánde"), Some(record_exception), calls.context()) };
 
-    assert_eq!(calls.exceptions, [r#"Panic("no greeting for Ánde")"#]);
+    assert_eq!(calls.exceptions, ["panicked: no greeting for Ánde"]);
 }
 
 #[test]
@@ -155,7 +242,7 @@ fn a_panic_with_a_value_that_is_not_a_string_is_reported() {
         unsafe { test_panic_any(str_slice("Ánde"), Some(record_exception), calls.context()) };
 
     assert_eq!(result, 0);
-    assert_eq!(calls.exceptions, [r#"Panic("Box<dyn Any>")"#]);
+    assert_eq!(calls.exceptions, ["panicked: Box<dyn Any>"]);
 }
 
 #[test]
@@ -190,7 +277,7 @@ fn a_panic_in_a_function_with_a_return_callback_is_reported() {
         )
     };
     assert!(calls.returned.is_empty());
-    assert_eq!(calls.exceptions, [r#"Panic("no greeting for Ánde")"#]);
+    assert_eq!(calls.exceptions, ["panicked: no greeting for Ánde"]);
 }
 
 pub struct Thing {
@@ -283,8 +370,10 @@ fn a_null_arc_handle_argument_is_reported() {
         0
     );
 
-    assert_eq!(calls.exceptions.len(), 2);
-    assert!(calls.exceptions.iter().all(|e| e.contains("null pointer")));
+    assert_eq!(
+        calls.exceptions,
+        ["argument `thing` is null", "argument `thing` is null"]
+    );
 }
 
 #[test]
@@ -298,7 +387,7 @@ fn a_panic_leaves_the_callers_handle_as_it_was() {
         unsafe { test_thing_panic(thing, Some(record_exception), calls.context()) },
         0
     );
-    assert_eq!(calls.exceptions, [r#"Panic("thing 2")"#]);
+    assert_eq!(calls.exceptions, ["panicked: thing 2"]);
     assert_eq!(weak.strong_count(), 1);
 
     unsafe { test_thing_free(thing) };

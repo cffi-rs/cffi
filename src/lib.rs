@@ -5,6 +5,7 @@ mod url;
 
 mod arc;
 mod arc_ref;
+mod argument;
 mod bool;
 mod box_ref;
 mod boxed;
@@ -25,6 +26,7 @@ pub mod ffi {
 #[cfg(feature = "url")]
 pub use self::url::UrlMarshaler;
 
+pub use self::argument::ArgumentError;
 pub use self::bool::BoolMarshaler;
 pub use self::panic::Panic;
 pub use self::pathbuf::PathBufMarshaler;
@@ -43,11 +45,13 @@ use std::{io, marker::PhantomData};
 
 /// The exception callback a function `#[cffi::marshal]` makes takes after its own arguments.
 ///
-/// It is called with a failure's message, the error formatted with `{:?}`, as a pointer to UTF-8
+/// It is called with a failure's message, the `Display` text of the error, as a pointer to UTF-8
 /// bytes and their length, which stay valid only until it returns, and with the context pointer
 /// the caller passed as the function's last argument, untouched, so that a callback which captures
-/// nothing can still put the message somewhere of the caller's. A panic is reported as a
-/// [`Panic`]. Whatever the failure, the function then returns the zero value of its return type.
+/// nothing can still put the message somewhere of the caller's. An argument a marshaler could not
+/// read is reported as an [`ArgumentError`], which names it, a panic as a [`Panic`], and any other
+/// failure as the error the function returned. Whatever the failure, the function then returns the
+/// zero value of its return type.
 pub type ErrCallback = Option<extern "C" fn(*const u8, usize, *mut std::ffi::c_void)>;
 
 /// The return callback a function `#[cffi::marshal(callback)]` makes takes in place of returning
@@ -91,7 +95,10 @@ pub trait FromForeign<Foreign, Local>: Sized {
 
 #[inline(always)]
 pub fn null_ptr_error() -> Box<io::Error> {
-    Box::new(io::Error::new(io::ErrorKind::InvalidData, "null pointer"))
+    Box::new(io::Error::new(
+        io::ErrorKind::InvalidData,
+        argument::NullPointer,
+    ))
 }
 
 #[repr(C)]

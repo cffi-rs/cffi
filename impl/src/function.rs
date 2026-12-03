@@ -8,19 +8,22 @@ use crate::attr::{Mapping, marshal::MarshalAttr};
 use crate::ext::*;
 use crate::return_type::ReturnType;
 
-fn gen_throw(fallback: Option<TokenStream>, no_return: bool) -> TokenStream {
+/// Hands the `Display` text of `error` to the exception callback, when the caller gave one, then
+/// returns `fallback` unless `no_return`.
+fn gen_throw(error: TokenStream, fallback: Option<TokenStream>, no_return: bool) -> TokenStream {
     let fallback = if no_return {
         None
     } else {
         Some(quote! { return #fallback; })
     };
 
+    // A marshaler whose error is `Infallible`, such as `BoolMarshaler`, can never report one.
     quote! {
         {
+            #[allow(unreachable_code)]
             if let Some(callback) = __exception {
-                let err = format!("{:?}", e);
+                let err = format!("{}", #error);
                 callback(err.as_bytes().as_ptr().cast(), err.len(), __context);
-
             }
             #fallback
         }
@@ -49,10 +52,15 @@ fn gen_zero_value(
 
 fn gen_try_not_null(
     path: TokenStream,
+    arg_name: &str,
     fallback: Option<TokenStream>,
     no_return: bool,
 ) -> TokenStream {
-    let throw = gen_throw(fallback, no_return);
+    let throw = gen_throw(
+        quote! { ::cffi::ArgumentError::new(#arg_name, e) },
+        fallback,
+        no_return,
+    );
 
     quote! {
         match #path {
@@ -80,6 +88,7 @@ fn gen_foreign(
         } else {
             quote! { unsafe { #marshaler_path::from_foreign(#name) } }
         },
+        &arg_name(name),
         zero_value,
         false,
     );
@@ -503,6 +512,7 @@ impl Function {
                     .unwrap_or(false);
 
                 let throw = gen_throw(
+                    quote! { e },
                     Some(if is_trait_object {
                         quote! {
                             <#return_marshaler as ::cffi::ReturnType>::foreign_default_trait_object()
@@ -564,13 +574,12 @@ impl Function {
         };
 
         let on_panic = if self.has_exception_param {
-            let throw = gen_throw(self.zero_value.clone(), false);
-            quote! {
-                Err(e) => {
-                    let e = ::cffi::Panic::from(e);
-                    #throw
-                }
-            }
+            let throw = gen_throw(
+                quote! { ::cffi::Panic::from(e) },
+                self.zero_value.clone(),
+                false,
+            );
+            quote! { Err(e) => #throw }
         } else {
             let zero_value = self.zero_value.clone().unwrap_or_else(|| quote! { () });
             quote! { Err(_) => #zero_value }
