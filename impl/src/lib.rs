@@ -80,3 +80,132 @@ pub(crate) fn is_passthrough_type(ty: &syn::Type) -> bool {
         _ => PASSTHROUGH_TYPES.contains(&&*quote! { #ty }.to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use darling::{FromMeta, ast::NestedMeta};
+    use proc_macro2::TokenStream;
+    use quote::{ToTokens, quote};
+
+    use super::{InvokeParams, call_with};
+
+    fn expand(params: TokenStream, item: TokenStream) -> syn::File {
+        let params = NestedMeta::parse_meta_list(params).unwrap();
+        let params = InvokeParams::from_list(&params).unwrap();
+        syn::parse2(call_with(params, item).unwrap()).unwrap()
+    }
+
+    fn function(file: &syn::File, name: &str) -> syn::ItemFn {
+        file.items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(item) if item.sig.ident == name => Some(item.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no function {name}"))
+    }
+
+    fn docs(attrs: &[syn::Attribute]) -> Vec<String> {
+        attrs
+            .iter()
+            .filter_map(|attr| match &attr.meta {
+                syn::Meta::NameValue(nv) if nv.path.is_ident("doc") => match &nv.value {
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(s),
+                        ..
+                    }) => Some(s.value()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn others(attrs: &[syn::Attribute]) -> Vec<String> {
+        attrs
+            .iter()
+            .filter(|attr| !attr.path().is_ident("doc"))
+            .map(|attr| attr.to_token_stream().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_functions_docs_cfg_deprecation_and_lint_levels_go_on_the_function_c_calls() {
+        let file = expand(
+            quote!(),
+            quote! {
+                /// Adds `a` and `b`.
+                ///
+                /// Wraps on overflow.
+                #[cfg(feature = "maths")]
+                #[deprecated = "use add2"]
+                #[allow(clippy::too_many_arguments)]
+                #[must_use]
+                pub extern "C" fn add(a: u32, b: u32) -> u32 {
+                    a.wrapping_add(b)
+                }
+            },
+        );
+
+        let add = function(&file, "add");
+        assert_eq!(
+            docs(&add.attrs)[..3],
+            [" Adds `a` and `b`.", "", " Wraps on overflow."]
+        );
+        assert_eq!(
+            others(&add.attrs)[..4],
+            [
+                "# [cfg (feature = \"maths\")]",
+                "# [deprecated = \"use add2\"]",
+                "# [allow (clippy :: too_many_arguments)]",
+                "# [unsafe (no_mangle)]",
+            ]
+        );
+
+        let body = add.block.to_token_stream().to_string();
+        assert!(body.contains("# [must_use] # [inline (always)] fn add"));
+        for moved in ["doc", "cfg", "deprecated", "allow"] {
+            assert!(
+                !body.contains(moved),
+                "{moved} left on the wrapped function"
+            );
+        }
+    }
+
+    #[test]
+    fn a_method_keeps_its_attributes_and_the_function_c_calls_copies_its_docs_and_cfg() {
+        let file = expand(
+            quote!(prefix = "test"),
+            quote! {
+                impl Counter {
+                    /// Makes a counter.
+                    #[cfg(feature = "counting")]
+                    #[must_use]
+                    #[marshal(return_marshaler = cffi::ArcMarshaler::<Counter>)]
+                    pub fn new(n: u32) -> Arc<Counter> {
+                        Arc::new(Counter { n })
+                    }
+                }
+            },
+        );
+
+        let syn::Item::Impl(item) = &file.items[0] else {
+            panic!("no impl");
+        };
+        let syn::ImplItem::Fn(new) = &item.items[0] else {
+            panic!("no method");
+        };
+        assert_eq!(docs(&new.attrs), [" Makes a counter."]);
+        assert_eq!(
+            others(&new.attrs),
+            ["# [cfg (feature = \"counting\")]", "# [must_use]"]
+        );
+
+        let exported = function(&file, "test_counter_new");
+        assert_eq!(docs(&exported.attrs)[..1], [" Makes a counter."]);
+        assert_eq!(
+            others(&exported.attrs)[..2],
+            ["# [cfg (feature = \"counting\")]", "# [unsafe (no_mangle)]"]
+        );
+    }
+}

@@ -105,6 +105,7 @@ impl Debug for InnerFn {
 #[allow(dead_code)]
 pub struct Function {
     name: syn::Ident,
+    attrs: Vec<syn::Attribute>,
     original_params: Punctuated<syn::FnArg, syn::Token![,]>,
     foreign_params: Punctuated<syn::PatType, syn::Token![,]>,
     foreign_args: Punctuated<syn::Pat, syn::Token![,]>,
@@ -274,6 +275,7 @@ impl Function {
 
         Ok(Function {
             name,
+            attrs: vec![],
             original_params: params,
             foreign_params,
             foreign_args,
@@ -287,6 +289,12 @@ impl Function {
             has_exception_param,
             zero_value,
         })
+    }
+
+    /// Gives the function C calls `attrs`, such as the doc comments and `cfg` of what it wraps.
+    pub fn with_attrs(mut self, attrs: Vec<syn::Attribute>) -> Function {
+        self.attrs = attrs;
+        self
     }
 
     /// The foreign type the function returns, or hands to its return callback, or `None` when it
@@ -327,6 +335,7 @@ impl Function {
     fn build_signature(&self) -> Result<TokenStream, syn::Error> {
         let Self {
             name,
+            attrs,
             foreign_params,
             ..
         } = self;
@@ -334,6 +343,7 @@ impl Function {
         // The function is safe to call from C but reads through the pointers it is given, after
         // its marshalers have checked them for NULL, which clippy cannot see.
         let mut sig = quote! {
+            #(#attrs)*
             #[unsafe(no_mangle)]
             #[allow(clippy::not_unsafe_ptr_arg_deref)]
             pub extern "C" fn #name

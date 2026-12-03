@@ -44,6 +44,27 @@ impl Mapping {
     }
 }
 
+fn is_any_of(attr: &syn::Attribute, names: &[&str]) -> bool {
+    names.iter().any(|name| attr.path().is_ident(name))
+}
+
+/// Whether an attribute documents a function or decides whether it is compiled at all, and so
+/// belongs on the function `#[cffi::marshal]` makes for C to call.
+pub(crate) fn is_doc_or_cfg(attr: &syn::Attribute) -> bool {
+    is_any_of(attr, &["doc", "cfg", "cfg_attr"])
+}
+
+/// Whether an attribute on a function `#[cffi::marshal]` wraps belongs instead on the function it
+/// makes: what [`is_doc_or_cfg`] keeps, `deprecated`, and lint levels. The wrapped function is
+/// nested inside the one C calls, so a lint level set there still reaches its body.
+pub(crate) fn is_forwarded(attr: &syn::Attribute) -> bool {
+    is_doc_or_cfg(attr)
+        || is_any_of(
+            attr,
+            &["deprecated", "allow", "expect", "warn", "deny", "forbid"],
+        )
+}
+
 pub(crate) trait AttrExt {
     fn drain_marshal_attrs(&mut self) -> Result<Option<MarshalAttr>, syn::Error>;
 }

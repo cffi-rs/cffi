@@ -5,9 +5,7 @@ use quote::quote;
 use tracing::debug;
 
 use super::{function::Function, function::InnerFn, return_type::ReturnType};
-use crate::attr::SignatureExt;
-use crate::attr::invoke::InvokeParams;
-use crate::attr::marshal::MarshalAttr;
+use crate::attr::{self, SignatureExt, invoke::InvokeParams, marshal::MarshalAttr};
 
 pub(crate) fn call_with_impl(
     prefix: Option<String>,
@@ -82,12 +80,23 @@ pub(crate) fn call_with_impl(
             debug!("impl fn {}", quote! { #fn_path });
             debug!("impl fn def: {}", quote! { #x });
 
-            let mut attrs = vec![];
-            std::mem::swap(&mut attrs, &mut x.attrs);
+            let (marshal_attrs, kept) = std::mem::take(&mut x.attrs)
+                .into_iter()
+                .partition::<Vec<_>, _>(|attr| attr.path().is_ident("marshal"));
+            x.attrs = kept;
 
-            debug!("attrs {:?}", attrs);
+            debug!("attrs {:?}", marshal_attrs);
 
-            let invoke_params = InvokeParams::from_attributes(&attrs)?;
+            // The method stays as it was written, so the function C calls takes copies of only
+            // what documents it or decides whether it is compiled.
+            let forwarded = x
+                .attrs
+                .iter()
+                .filter(|attr| attr::is_doc_or_cfg(attr))
+                .cloned()
+                .collect();
+
+            let invoke_params = InvokeParams::from_attributes(&marshal_attrs)?;
             debug!("invoke_params {:?}", invoke_params);
             let syn::Signature {
                 inputs: params,
@@ -109,7 +118,8 @@ pub(crate) fn call_with_impl(
                 InnerFn::FunctionCall(fn_path),
                 fn_marshal_attr,
                 false,
-            )?;
+            )?
+            .with_attrs(forwarded);
 
             debug!("{:#?}", &function);
 

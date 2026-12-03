@@ -4,8 +4,7 @@ use syn::token::Paren;
 use tracing::debug;
 
 use super::{function::Function, function::InnerFn, return_type::ReturnType};
-use crate::attr::SignatureExt;
-use crate::attr::marshal::MarshalAttr;
+use crate::attr::{self, SignatureExt, marshal::MarshalAttr};
 
 pub fn call_with_function(
     return_marshaler: Option<syn::Path>,
@@ -19,6 +18,11 @@ pub fn call_with_function(
     });
 
     let mappings = fn_item.sig.drain_mappings(parent_type)?;
+
+    let (attrs, kept) = std::mem::take(&mut fn_item.attrs)
+        .into_iter()
+        .partition(attr::is_forwarded);
+    fn_item.attrs = kept;
 
     // The wrapped function should not be extern any longer
     fn_item.sig.abi = None;
@@ -53,7 +57,8 @@ pub fn call_with_function(
         InnerFn::FunctionBody(Box::new(fn_item)),
         fn_marshal_attr,
         callback,
-    )?;
+    )?
+    .with_attrs(attrs);
 
     function.to_token_stream()
 }
